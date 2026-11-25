@@ -1,0 +1,253 @@
+use snforge_std::{
+    declare, ContractClassTrait, DeclareResultTrait, start_cheat_caller_address,
+    stop_cheat_caller_address, start_cheat_block_timestamp, stop_cheat_block_timestamp,
+};
+use starknet::ContractAddress;
+use rageroom_starknet::rageroom::{
+    IRageRoomDispatcher, IRageRoomDispatcherTrait, UserStats,
+};
+
+// ==================== Helpers ====================
+
+fn OWNER() -> ContractAddress {
+    0x111.try_into().unwrap()
+}
+
+fn ADMIN2() -> ContractAddress {
+    0x222.try_into().unwrap()
+}
+
+fn PLAYER1() -> ContractAddress {
+    0x333.try_into().unwrap()
+}
+
+fn PLAYER2() -> ContractAddress {
+    0x444.try_into().unwrap()
+}
+
+fn NON_ADMIN() -> ContractAddress {
+    0x555.try_into().unwrap()
+}
+
+fn deploy_contract() -> IRageRoomDispatcher {
+    let contract = declare("rageroom").unwrap().contract_class();
+    let (address, _) = contract.deploy(@array![OWNER().into()]).unwrap();
+    IRageRoomDispatcher { contract_address: address }
+}
+
+// ==================== Tests ====================
+
+#[test]
+fn test_constructor_sets_owner_as_admin() {
+    let dispatcher = deploy_contract();
+
+    assert(dispatcher.get_owner() == OWNER(), 'Wrong owner');
+    assert(dispatcher.is_admin(OWNER()), 'Owner should be admin');
+    assert(!dispatcher.is_admin(ADMIN2()), 'ADMIN2 should not be admin yet');
+    assert(dispatcher.get_total_sessions() == 0, 'Sessions should start at 0');
+    assert(dispatcher.get_total_objects_smashed() == 0, 'Smashed should start at 0');
+    assert(dispatcher.get_total_steps_walked() == 0, 'Steps should start at 0');
+}
+
+#[test]
+fn test_add_and_remove_admin() {
+    let dispatcher = deploy_contract();
+
+    // Only owner can add admin
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.add_admin(ADMIN2());
+    stop_cheat_caller_address(dispatcher.contract_address);
+
+    assert(dispatcher.is_admin(ADMIN2()), 'ADMIN2 should now be admin');
+
+    // Remove admin
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.remove_admin(ADMIN2());
+    stop_cheat_caller_address(dispatcher.contract_address);
+
+    assert(!dispatcher.is_admin(ADMIN2()), 'ADMIN2 should not be admin');
+}
+
+#[test]
+#[should_panic(expected: ('Unauthorized: not owner',))]
+fn test_non_owner_cannot_add_admin() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, NON_ADMIN());
+    dispatcher.add_admin(ADMIN2());
+}
+
+#[test]
+#[should_panic(expected: ('Cannot remove owner',))]
+fn test_cannot_remove_owner() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.remove_admin(OWNER());
+}
+
+#[test]
+fn test_initialize_user_stats() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+    stop_cheat_caller_address(dispatcher.contract_address);
+
+    let stats = dispatcher.get_user_stats(PLAYER1());
+    assert(stats.owner == PLAYER1(), 'Wrong owner in stats');
+    assert(stats.total_score == 0, 'total_score should be 0');
+    assert(stats.high_score == 0, 'high_score should be 0');
+    assert(stats.exp == 0, 'exp should be 0');
+    assert(stats.streak == 0, 'streak should be 0');
+    assert(stats.cumulative == 0, 'cumulative should be 0');
+}
+
+#[test]
+#[should_panic(expected: ('Unauthorized: not admin',))]
+fn test_non_admin_cannot_initialize_user() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, NON_ADMIN());
+    dispatcher.initialize_user_stats(PLAYER1());
+}
+
+#[test]
+#[should_panic(expected: ('User already initialized',))]
+fn test_cannot_initialize_user_twice() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+    dispatcher.initialize_user_stats(PLAYER1()); // should panic
+}
+
+#[test]
+fn test_submit_score_flow() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+
+    // Start session
+    let session_id = dispatcher.start_session(PLAYER1());
+    assert(dispatcher.get_total_sessions() == 1, 'Should have 1 session');
+
+    // Submit score
+    dispatcher.submit_score(PLAYER1(), 8500, 180, session_id);
+
+    let stats = dispatcher.get_user_stats(PLAYER1());
+    assert(stats.total_score == 8500, 'total_score wrong');
+    assert(stats.high_score == 8500, 'high_score wrong');
+
+    // Submit lower score
+    dispatcher.submit_score(PLAYER1(), 6200, 150, session_id + 1);
+    let stats2 = dispatcher.get_user_stats(PLAYER1());
+    assert(stats2.total_score == 14700, 'total should accumulate');
+    assert(stats2.high_score == 8500, 'high_score should stay 8500');
+
+    // Submit higher score
+    dispatcher.submit_score(PLAYER1(), 9200, 200, session_id + 2);
+    let stats3 = dispatcher.get_user_stats(PLAYER1());
+    assert(stats3.total_score == 23900, 'total wrong after third');
+    assert(stats3.high_score == 9200, 'high_score should update');
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+fn test_daily_and_cumulative_login() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+
+    // Day 1
+    start_cheat_block_timestamp(dispatcher.contract_address, 100000); // some timestamp
+    dispatcher.daily_login(PLAYER1());
+    dispatcher.cumulative_login(PLAYER1());
+
+    let stats = dispatcher.get_user_stats(PLAYER1());
+    assert(stats.streak == 1, 'streak should be 1');
+    assert(stats.cumulative == 1, 'cumulative should be 1');
+
+    // Next day (+86400)
+    start_cheat_block_timestamp(dispatcher.contract_address, 100000 + 86400);
+    dispatcher.daily_login(PLAYER1());
+    dispatcher.cumulative_login(PLAYER1());
+
+    let stats2 = dispatcher.get_user_stats(PLAYER1());
+    assert(stats2.streak == 2, 'streak should be 2');
+    assert(stats2.cumulative == 2, 'cumulative should be 2');
+
+    // Skip a day (+2 days)
+    start_cheat_block_timestamp(dispatcher.contract_address, 100000 + 86400 * 3);
+    dispatcher.daily_login(PLAYER1());
+    dispatcher.cumulative_login(PLAYER1());
+
+    let stats3 = dispatcher.get_user_stats(PLAYER1());
+    assert(stats3.streak == 1, 'streak should reset to 1');
+    assert(stats3.cumulative == 3, 'cumulative should continue');
+
+    stop_cheat_block_timestamp(dispatcher.contract_address);
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+fn test_record_smashed_and_steps() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+
+    dispatcher.record_smashed(182);
+    dispatcher.record_smashed(184);
+    dispatcher.record_smashed(180);
+    assert(dispatcher.get_total_objects_smashed() == 546, 'smashed total wrong');
+
+    dispatcher.record_steps(805);
+    dispatcher.record_steps(892);
+    dispatcher.record_steps(1045);
+    assert(dispatcher.get_total_steps_walked() == 2742, 'steps total wrong');
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+#[should_panic(expected: ('Unauthorized: not admin',))]
+fn test_non_admin_cannot_submit_score() {
+    let dispatcher = deploy_contract();
+
+    // First initialize as owner
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+    stop_cheat_caller_address(dispatcher.contract_address);
+
+    // Now try as non-admin
+    start_cheat_caller_address(dispatcher.contract_address, NON_ADMIN());
+    dispatcher.submit_score(PLAYER1(), 1000, 60, 1);
+}
+
+#[test]
+fn test_two_players_scores() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+
+    dispatcher.initialize_user_stats(PLAYER1());
+    dispatcher.initialize_user_stats(PLAYER2());
+
+    dispatcher.submit_score(PLAYER1(), 8500, 180, 1);
+    dispatcher.submit_score(PLAYER2(), 9200, 165, 2);
+    dispatcher.submit_score(PLAYER1(), 7501, 183, 3);
+    dispatcher.submit_score(PLAYER2(), 6200, 195, 4);
+
+    let p1 = dispatcher.get_user_stats(PLAYER1());
+    let p2 = dispatcher.get_user_stats(PLAYER2());
+
+    assert(p1.total_score == 16001, 'P1 total wrong');
+    assert(p1.high_score == 8500, 'P1 high wrong');
+    assert(p2.total_score == 15400, 'P2 total wrong');
+    assert(p2.high_score == 9200, 'P2 high wrong');
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
