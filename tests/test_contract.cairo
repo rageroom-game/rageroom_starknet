@@ -251,3 +251,118 @@ fn test_two_players_scores() {
 
     stop_cheat_caller_address(dispatcher.contract_address);
 }
+
+
+// ==================== Additional Tests ====================
+
+#[test]
+fn test_gain_exp() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+
+    dispatcher.gain_exp(PLAYER1(), 150);
+    dispatcher.gain_exp(PLAYER1(), 80);
+
+    let stats = dispatcher.get_user_stats(PLAYER1());
+    assert(stats.exp == 230, 'exp should be 230');
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+fn test_update_top_score() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+
+    // First score via submit
+    dispatcher.submit_score(PLAYER1(), 5000, 120, 1);
+
+    // Manually update top score higher
+    dispatcher.update_top_score(PLAYER1(), 7800);
+    let stats = dispatcher.get_user_stats(PLAYER1());
+    assert(stats.high_score == 7800, 'high_score should update');
+    assert(stats.total_score == 5000, 'total should stay same');
+
+    // Lower score should not change high_score
+    dispatcher.update_top_score(PLAYER1(), 4000);
+    let stats2 = dispatcher.get_user_stats(PLAYER1());
+    assert(stats2.high_score == 7800, 'high_score should not decrease');
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+fn test_leaderboard_and_total_leaderboard() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+    dispatcher.initialize_user_stats(PLAYER2());
+
+    // Player 1 scores
+    dispatcher.submit_score(PLAYER1(), 8500, 180, 1);
+    dispatcher.update_leaderboard(PLAYER1(), 8500);
+    dispatcher.update_total_leaderboard(PLAYER1());
+
+    // Player 2 scores higher
+    dispatcher.submit_score(PLAYER2(), 9200, 165, 2);
+    dispatcher.update_leaderboard(PLAYER2(), 9200);
+    dispatcher.update_total_leaderboard(PLAYER2());
+
+    // Player 1 plays again
+    dispatcher.submit_score(PLAYER1(), 7500, 170, 3);
+    dispatcher.update_leaderboard(PLAYER1(), 7500);
+    dispatcher.update_total_leaderboard(PLAYER1());
+
+    // Basic checks
+    let p1 = dispatcher.get_user_stats(PLAYER1());
+    let p2 = dispatcher.get_user_stats(PLAYER2());
+
+    assert(p1.total_score == 16000, 'P1 total wrong');
+    assert(p1.high_score == 8500, 'P1 high wrong');
+    assert(p2.total_score == 9200, 'P2 total wrong');
+    assert(p2.high_score == 9200, 'P2 high wrong');
+
+    // Note: We currently only append to leaderboard (no sorting yet).
+    // When we later add sorting + top-50 logic, we can assert order here.
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+fn test_full_session_flow() {
+    let dispatcher = deploy_contract();
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+    dispatcher.initialize_user_stats(PLAYER1());
+
+    // Set a non-zero timestamp so daily/cumulative login works
+    start_cheat_block_timestamp(dispatcher.contract_address, 1_700_000_000);
+
+    let session_id = dispatcher.start_session(PLAYER1());
+    dispatcher.record_smashed(187);
+    dispatcher.record_steps(934);
+    dispatcher.submit_score(PLAYER1(), 8800, 195, session_id);
+    dispatcher.gain_exp(PLAYER1(), 120);
+    dispatcher.daily_login(PLAYER1());
+    dispatcher.cumulative_login(PLAYER1());
+    dispatcher.update_leaderboard(PLAYER1(), 8800);
+    dispatcher.update_total_leaderboard(PLAYER1());
+
+    let stats = dispatcher.get_user_stats(PLAYER1());
+    assert(stats.total_score == 8800, 'score wrong');
+    assert(stats.high_score == 8800, 'high wrong');
+    assert(stats.exp == 120, 'exp wrong');
+    assert(stats.streak == 1, 'streak wrong');
+    assert(stats.cumulative == 1, 'cumulative wrong');
+    assert(dispatcher.get_total_sessions() == 1, 'sessions wrong');
+    assert(dispatcher.get_total_objects_smashed() == 187, 'smashed wrong');
+    assert(dispatcher.get_total_steps_walked() == 934, 'steps wrong');
+
+    stop_cheat_block_timestamp(dispatcher.contract_address);
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
