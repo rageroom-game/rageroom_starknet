@@ -366,3 +366,132 @@ fn test_full_session_flow() {
     stop_cheat_block_timestamp(dispatcher.contract_address);
     stop_cheat_caller_address(dispatcher.contract_address);
 }
+
+
+// ==================== Leaderboard capacity & ordering ====================
+
+#[test]
+fn test_continuous_entries_descending() {
+    let dispatcher = deploy_contract();
+
+    // Five players we rotate through
+    let p1 = PLAYER1();
+    let p2 = PLAYER2();
+    let p3: ContractAddress = 0x5555.try_into().unwrap();
+    let p4: ContractAddress = 0x6666.try_into().unwrap();
+    let p5: ContractAddress = 0x7777.try_into().unwrap();
+    let players = array![p1, p2, p3, p4, p5];
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+
+    // Init all five
+    let mut i: u32 = 0;
+    while i < 5 {
+        dispatcher.initialize_user_stats(*players.at(i));
+        i += 1;
+    };
+
+    // 52 entries: scores 155, 154, 153, ... 104
+    // Highest are the earliest; the last two (105, 104) must be dropped.
+    let mut n: u64 = 0;
+    while n < 52 {
+        let score = 155_u64 - n;
+        let player = *players.at((n % 5).try_into().unwrap());
+        dispatcher.update_leaderboard(player, score);
+        n += 1;
+    };
+
+    // Length must stay at 50
+    let len = dispatcher.get_leaderboard_len();
+    assert(len == 50, 'len must be 50');
+
+    // Board must be exactly 155..106 (descending)
+    let mut idx: u64 = 0;
+    while idx < 50 {
+        let entry = dispatcher.get_leaderboard_entry(idx);
+        let expected = 155_u64 - idx;
+        assert(entry.score == expected, 'wrong score at index');
+        idx += 1;
+    };
+
+    // Explicitly: lowest kept is 106, 105 and 104 are gone
+    let last = dispatcher.get_leaderboard_entry(49);
+    assert(last.score == 106, 'last should be 106');
+
+    // Sanity: nothing below 106 should appear
+    let mut j: u64 = 0;
+    while j < 50 {
+        let e = dispatcher.get_leaderboard_entry(j);
+        assert(e.score >= 106, 'score below 106 found');
+        assert(e.score <= 155, 'score above 155 found');
+        j += 1;
+    };
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}
+
+#[test]
+fn test_continuous_entries_ascending() {
+    let dispatcher = deploy_contract();
+
+    let p1 = PLAYER1();
+    let p2 = PLAYER2();
+    let p3: ContractAddress = 0x5555.try_into().unwrap();
+    let p4: ContractAddress = 0x6666.try_into().unwrap();
+    let p5: ContractAddress = 0x7777.try_into().unwrap();
+    let players = array![p1, p2, p3, p4, p5];
+
+    start_cheat_caller_address(dispatcher.contract_address, OWNER());
+
+    let mut i: u32 = 0;
+    while i < 5 {
+        dispatcher.initialize_user_stats(*players.at(i));
+        i += 1;
+    };
+
+    // 52 entries: scores 155, 156, 157, ... 206
+    // Lowest are the earliest; the first two (155, 156) must be dropped.
+    // Top 50 should be 157..206 (descending on the board).
+    let mut n: u64 = 0;
+    while n < 52 {
+        let score = 155_u64 + n;
+        let player = *players.at((n % 5).try_into().unwrap());
+        dispatcher.update_leaderboard(player, score);
+        n += 1;
+    };
+
+    let len = dispatcher.get_leaderboard_len();
+    assert(len == 50, 'len must be 50');
+
+    // Board should be 206, 205, ..., 157
+    let mut idx: u64 = 0;
+    while idx < 50 {
+        let entry = dispatcher.get_leaderboard_entry(idx);
+        let expected = 206_u64 - idx;
+        assert(entry.score == expected, 'wrong score at index');
+        idx += 1;
+    };
+
+    // First two submitted (155, 156) must NOT appear
+    let mut found_155 = false;
+    let mut found_156 = false;
+    let mut k: u64 = 0;
+    while k < 50 {
+        let e = dispatcher.get_leaderboard_entry(k);
+        if e.score == 155 {
+            found_155 = true;
+        }
+        if e.score == 156 {
+            found_156 = true;
+        }
+        k += 1;
+    };
+    assert(!found_155, '155 should have been dropped');
+    assert(!found_156, '156 should have been dropped');
+
+    // Lowest kept is 157
+    let last = dispatcher.get_leaderboard_entry(49);
+    assert(last.score == 157, 'last should be 157');
+
+    stop_cheat_caller_address(dispatcher.contract_address);
+}

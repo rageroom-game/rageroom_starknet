@@ -2,6 +2,7 @@
 
 use starknet::ContractAddress;
 
+
 // ==================== STRUCTS ====================
 
 #[derive(Drop, Serde, starknet::Store, Copy)]
@@ -70,6 +71,11 @@ pub trait IRageRoom<TContractState> {
     fn get_total_sessions(self: @TContractState) -> u64;
     fn get_total_objects_smashed(self: @TContractState) -> u64;
     fn get_total_steps_walked(self: @TContractState) -> u64;
+    
+    fn get_leaderboard_len(self: @TContractState) -> u64;
+    fn get_leaderboard_entry(self: @TContractState, index: u64) -> LeaderboardEntry;
+    fn get_total_leaderboard_len(self: @TContractState) -> u64;
+    fn get_total_leaderboard_entry(self: @TContractState, index: u64) -> LeaderboardEntry;
 }
 
 // ==================== CONTRACT ====================
@@ -82,6 +88,7 @@ mod rageroom {
         StoragePointerReadAccess, StoragePointerWriteAccess, StoragePathEntry, Map,
     };
     use core::num::traits::Zero;
+    use core::array::ArrayTrait;
 
     #[storage]
     struct Storage {
@@ -274,10 +281,57 @@ mod rageroom {
 
         fn update_leaderboard(ref self: ContractState, player: ContractAddress, score: u64) {
             self.assert_admin();
-            let entry = LeaderboardEntry { player, score };
-            let len = self.leaderboard_len.read();
-            self.leaderboard.entry(len).write(entry);
-            self.leaderboard_len.write(len + 1);
+
+            let mut entries: Array<LeaderboardEntry> = ArrayTrait::new();
+            let old_len = self.leaderboard_len.read();
+            let mut i: u64 = 0;
+            while i < old_len {
+                entries.append(self.leaderboard.entry(i).read());
+                i += 1;
+            };
+
+            // Add the new high-score entry
+            entries.append(LeaderboardEntry { player, score });
+
+            // Sort descending by score (simple insertion sort – fine for ≤51 items)
+            let mut sorted: Array<LeaderboardEntry> = ArrayTrait::new();
+            let mut j: u32 = 0;
+            let len = entries.len();
+            while j < len {
+                let candidate = *entries.at(j);
+                let mut inserted = false;
+                let mut k: u32 = 0;
+                let mut next_sorted: Array<LeaderboardEntry> = ArrayTrait::new();
+                let sorted_len = sorted.len();
+                while k < sorted_len {
+                    let existing = *sorted.at(k);
+                    if !inserted && candidate.score > existing.score {
+                        next_sorted.append(candidate);
+                        inserted = true;
+                    }
+                    next_sorted.append(existing);
+                    k += 1;
+                };
+                if !inserted {
+                    next_sorted.append(candidate);
+                }
+                sorted = next_sorted;
+                j += 1;
+            };
+
+            // Keep top 50 only
+            let keep: u32 = if sorted.len() > 50 {
+                50
+            } else {
+                sorted.len()
+            };
+
+            let mut w: u64 = 0;
+            while w < keep.into() {
+                self.leaderboard.entry(w).write(*sorted.at(w.try_into().unwrap()));
+                w += 1;
+            };
+            self.leaderboard_len.write(keep.into());
         }
 
         fn update_total_leaderboard(ref self: ContractState, player: ContractAddress) {
@@ -285,10 +339,82 @@ mod rageroom {
             self.assert_user_exists(player);
 
             let stats = self.user_stats.entry(player).read();
-            let entry = LeaderboardEntry { player, score: stats.total_score };
-            let len = self.total_leaderboard_len.read();
-            self.total_leaderboard.entry(len).write(entry);
-            self.total_leaderboard_len.write(len + 1);
+            let new_score = stats.total_score;
+
+            // Rebuild list without this player
+            let mut entries: Array<LeaderboardEntry> = ArrayTrait::new();
+            let old_len = self.total_leaderboard_len.read();
+            let mut i: u64 = 0;
+            while i < old_len {
+                let e = self.total_leaderboard.entry(i).read();
+                if e.player != player {
+                    entries.append(e);
+                }
+                i += 1;
+            };
+
+            // Add updated total
+            entries.append(LeaderboardEntry { player, score: new_score });
+
+            // Sort descending
+            let mut sorted: Array<LeaderboardEntry> = ArrayTrait::new();
+            let mut j: u32 = 0;
+            let len = entries.len();
+            while j < len {
+                let candidate = *entries.at(j);
+                let mut inserted = false;
+                let mut k: u32 = 0;
+                let mut next_sorted: Array<LeaderboardEntry> = ArrayTrait::new();
+                let sorted_len = sorted.len();
+                while k < sorted_len {
+                    let existing = *sorted.at(k);
+                    if !inserted && candidate.score > existing.score {
+                        next_sorted.append(candidate);
+                        inserted = true;
+                    }
+                    next_sorted.append(existing);
+                    k += 1;
+                };
+                if !inserted {
+                    next_sorted.append(candidate);
+                }
+                sorted = next_sorted;
+                j += 1;
+            };
+
+            // Keep top 50
+            let keep: u32 = if sorted.len() > 50 {
+                50
+            } else {
+                sorted.len()
+            };
+
+            let mut w: u64 = 0;
+            while w < keep.into() {
+                self.total_leaderboard.entry(w).write(*sorted.at(w.try_into().unwrap()));
+                w += 1;
+            };
+            self.total_leaderboard_len.write(keep.into());
+        }
+
+        // ---------- Views for frontend ----------
+
+        fn get_leaderboard_len(self: @ContractState) -> u64 {
+            self.leaderboard_len.read()
+        }
+
+        fn get_leaderboard_entry(self: @ContractState, index: u64) -> LeaderboardEntry {
+            assert(index < self.leaderboard_len.read(), 'Index out of bounds');
+            self.leaderboard.entry(index).read()
+        }
+
+        fn get_total_leaderboard_len(self: @ContractState) -> u64 {
+            self.total_leaderboard_len.read()
+        }
+
+        fn get_total_leaderboard_entry(self: @ContractState, index: u64) -> LeaderboardEntry {
+            assert(index < self.total_leaderboard_len.read(), 'Index out of bounds');
+            self.total_leaderboard.entry(index).read()
         }
 
         fn get_owner(self: @ContractState) -> ContractAddress {
